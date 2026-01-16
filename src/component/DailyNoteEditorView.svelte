@@ -280,14 +280,15 @@
     {/if}
     {#each renderedFiles as file (file.path)}
         <div class="daily-note-wrapper" use:inview={{
-            rootMargin: "80%",
+            rootMargin: "50%",
             unobserveOnEnter: false,
-            root: leaf.view.contentEl
+            root: leaf.view.containerEl,
+            threshold: 0
         }} on:inview_change={({ detail }) => handleNoteVisibilityChange(file, detail.inView)}>
-            <DailyNote 
-                file={file} 
-                plugin={plugin} 
-                leaf={leaf} 
+            <DailyNote
+                file={file}
+                plugin={plugin}
+                leaf={leaf}
                 shouldRender={visibleNotes.has(file.path)}
             />
         </div>
@@ -347,5 +348,8 @@
     
     .daily-note-wrapper {
         width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+        box-sizing: border-box;
     }
 </style>
