@@ -40,7 +40,8 @@
 
 .dn-editor .cm-scroller {
     padding: 0 !important;
-    overflow-y: clip;
+    overflow-y: hidden;
+    overflow-x: hidden;
 }
 .daily-note-view .daily-note-wrapper::before {
     content: "";
@@ -99,6 +100,9 @@
     flex-direction: column;
     gap: var(--size-4-4);
     overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    width: 100%;
+    max-width: 100%;
 }
 
 body.daily-notes-hide-frontmatter
