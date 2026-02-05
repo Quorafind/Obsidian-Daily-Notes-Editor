@@ -1,13 +1,19 @@
 <script lang="ts">
     import type DailyNoteViewPlugin from "../dailyNoteViewIndex";
-    import { MarkdownView, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
+    import {
+        MarkdownView,
+        TAbstractFile,
+        TFile,
+        WorkspaceLeaf,
+    } from "obsidian";
     import { spawnLeafView } from "../leafView";
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, afterUpdate } from "svelte";
 
     export let file: TAbstractFile;
     export let plugin: DailyNoteViewPlugin;
     export let leaf: WorkspaceLeaf;
     export let shouldRender: boolean = true;
+    export let autoFocus: boolean = false;
 
     let editorEl: HTMLElement;
     let containerEl: HTMLElement;
@@ -18,10 +24,21 @@
     let createdLeaf: WorkspaceLeaf;
     let unloadTimeout: number | null = null;
     let editorHeight: number = 100; // Default minimum height
-    
+    let mutationObserver: MutationObserver;
+    function updateEditorHeight() {
+        if (containerEl && editorEl) {
+            // Use scrollHeight to get the full visible height
+            const newHeight = editorEl.scrollHeight;
+            if (newHeight > 0) {
+                editorHeight = newHeight;
+                containerEl.style.minHeight = `${editorHeight}px`;
+            }
+        }
+    }
+
     // Track if this component is being destroyed
     let isDestroying = false;
-    
+
     // Track if the note is collapsed
     let isCollapsed: boolean = false;
 
@@ -29,9 +46,20 @@
         if (file instanceof TFile) {
             title = file.basename;
         }
+        if (editorEl) {
+            mutationObserver = new MutationObserver(() => {
+                updateEditorHeight();
+            });
+            mutationObserver.observe(editorEl, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["style", "class", "hidden", "aria-expanded"],
+            });
+        }
     });
 
-    console.log(shouldRender, rendered)
+    console.log(shouldRender, rendered);
 
     $: if (editorEl && shouldRender && !rendered) {
         showEditor();
@@ -44,16 +72,20 @@
         if (unloadTimeout) {
             window.clearTimeout(unloadTimeout);
         }
+        if (mutationObserver) mutationObserver.disconnect();
         if (rendered && createdLeaf) {
             unloadEditor();
         }
+    });
+    afterUpdate(() => {
+        updateEditorHeight();
     });
 
     function showEditor() {
         if (!(file instanceof TFile)) return;
         if (rendered) return;
         if (isDestroying) return;
-        
+
         // Clear any pending unload
         if (unloadTimeout) {
             window.clearTimeout(unloadTimeout);
@@ -64,7 +96,7 @@
             // Use safe type checking before accessing basename
             const fileName = file instanceof TFile ? file.basename : "unknown";
             console.log(`Loading editor for ${fileName}`);
-            
+
             [createdLeaf] = spawnLeafView(plugin, editorEl, leaf);
             createdLeaf.setPinned(true);
 
@@ -82,25 +114,31 @@
                         showSearch: false,
                         searchQuery: "",
                         backlinkCollapsed: false,
-                        unlinkedCollapsed: true
-                    }
-                }
+                        unlinkedCollapsed: true,
+                    },
+                },
             });
             createdLeaf.parentLeaf = leaf;
 
             rendered = true;
-            
+
             // Set a small timeout to allow the editor to render completely
             const timeout = window.setTimeout(() => {
                 if (createdLeaf && containerEl) {
                     // Get the actual height of the editor content
-                    if(!(createdLeaf.view instanceof MarkdownView)) return; 
+                    if (!(createdLeaf.view instanceof MarkdownView)) return;
                     // @ts-ignore
                     const actualHeight = createdLeaf.view.editMode?.editor?.cm?.dom.innerHeight;
                     if (actualHeight > 0) {
                         editorHeight = actualHeight;
                         // Apply the height to the container
                         containerEl.style.minHeight = `${editorHeight}px`;
+
+                        if (autoFocus) {
+                            const editor = createdLeaf.view.editor;
+                            editor.focus();
+                            editor.setCursor(editor.lineCount(), 0);
+                        }
 
                         window.clearTimeout(timeout);
                     }
@@ -110,13 +148,13 @@
             console.error("Error creating leaf view:", error);
         }
     }
-    
+
     // Schedule unloading the editor with a delay to prevent flickering
     function scheduleUnload() {
         if (unloadTimeout) {
             window.clearTimeout(unloadTimeout);
         }
-        
+
         // Use a longer timeout to prevent frequent load/unload cycles
         unloadTimeout = window.setTimeout(() => {
             if (!shouldRender && rendered) {
@@ -124,28 +162,28 @@
             }
         }, 1000);
     }
-    
+
     // Unload the editor to free up resources
     function unloadEditor() {
         if (!rendered || !createdLeaf) return;
-        
+
         try {
             // Use safe type checking before accessing basename
             const fileName = file instanceof TFile ? file.basename : "unknown";
             console.log(`Unloading editor for ${fileName}`);
-            
+
             // Detach the leaf
             if (createdLeaf.detach) {
                 createdLeaf.detach();
             }
-            
+
             // Clear the editor element
             if (editorEl) {
                 editorEl.empty();
             }
-            
+
             rendered = false;
-            
+
             // Keep the container height to prevent scroll jumps
             // The height will be maintained by the min-height we set earlier
         } catch (error) {
@@ -167,6 +205,15 @@
             editor.focus();
         }
     }
+
+    // Prevent Escape from bubbling up and switching tabs
+    function handleEditorKeydown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            // Optionally, add custom Escape logic here
+        }
+    }
     
     // Toggle collapse/expand state
     function toggleCollapse() {
@@ -174,25 +221,57 @@
     }
 </script>
 
-<div class="daily-note-container" data-id='dn-editor-{file.path}' bind:this={containerEl} style="min-height: {isCollapsed ? 'auto' : editorHeight + 'px'};">
+<div
+    class="daily-note-container"
+    data-id="dn-editor-{file.path}"
+    bind:this={containerEl}
+    style="min-height: {isCollapsed ? 'auto' : editorHeight + 'px'};"
+>
     <div class="daily-note">
         {#if title}
             <div class="daily-note-title inline-title">
                 <!-- Collapse/Expand button -->
                 <!-- svelte-ignore a11y-interactive-supports-focus -->
                 <!-- svelte-ignore a11y-click-events-have-key-events -->
-                <span role="button" data-collapsed={isCollapsed} class="collapse-button" on:click={toggleCollapse} title={isCollapsed ? "Expand" : "Collapse"}>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down"><path d="m6 9 6 6 6-6"/></svg>
+                <span
+                    role="button"
+                    data-collapsed={isCollapsed}
+                    class="collapse-button"
+                    on:click={toggleCollapse}
+                    title={isCollapsed ? "Expand" : "Collapse"}
+                >
+                    <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class="lucide lucide-chevron-down"
+                        ><path d="m6 9 6 6 6-6" /></svg
+                    >
                 </span>
                 <!-- svelte-ignore a11y-interactive-supports-focus -->
                 <!-- svelte-ignore a11y-click-events-have-key-events -->
-                <span role="link" class="clickable-link" on:click={handleFileIconClick} data-title={title}>{title}</span>
-                
-                
-                
+                <span
+                    role="link"
+                    class="clickable-link"
+                    on:click={handleFileIconClick}
+                    data-title={title}>{title}</span
+                >
             </div>
         {/if}
-        <div class="daily-note-editor" data-collapsed={isCollapsed} aria-hidden="true" bind:this={editorEl} data-title={title} on:click={handleEditorClick}>
+        <div
+            class="daily-note-editor"
+            data-collapsed={isCollapsed}
+            aria-hidden="true"
+            bind:this={editorEl}
+            data-title={title}
+            on:click={handleEditorClick}
+        >
             {#if !rendered && shouldRender}
                 <div class="editor-placeholder">Loading...</div>
             {/if}
@@ -234,7 +313,7 @@
         color: var(--text-muted);
     }
 
-    .daily-note .collapse-button:hover  {
+    .daily-note .collapse-button:hover {
         color: var(--text-normal);
     }
 
@@ -266,8 +345,12 @@
         justify-content: start;
         align-items: center;
         width: 100%;
-        padding-left: calc(calc(100% - var(--file-line-width)) / 2 - var(--size-4-2));
-        padding-right: calc(calc(100% - var(--file-line-width)) / 2 - var(--size-4-2));
+        padding-left: calc(
+            calc(100% - var(--file-line-width)) / 2 - var(--size-4-2)
+        );
+        padding-right: calc(
+            calc(100% - var(--file-line-width)) / 2 - var(--size-4-2)
+        );
         margin-top: var(--size-4-8);
 
         gap: var(--size-4-2);
@@ -282,7 +365,7 @@
         color: var(--color-accent);
         text-decoration: underline;
     }
-    
+
     .editor-placeholder {
         display: flex;
         justify-content: center;
@@ -291,7 +374,7 @@
         color: var(--text-muted);
         font-style: italic;
     }
-    
+
     .collapse-button {
         cursor: pointer;
         display: flex;
@@ -303,7 +386,7 @@
         color: var(--text-muted);
         transition: background-color 0.2s ease;
     }
-    
+
     .collapse-button:hover {
         /* background-color: var(--background-modifier-hover); */
         color: var(--text-normal);
