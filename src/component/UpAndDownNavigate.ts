@@ -9,7 +9,7 @@ import {
 } from "obsidian";
 import { EditorView, KeyBinding, keymap } from "@codemirror/view";
 import { Extension, Prec } from "@codemirror/state";
-import { isDailyNoteLeaf } from "../leafView";
+import { DailyNoteEditor, isDailyNoteLeaf } from "../leafView";
 import DailyNoteViewPlugin from "src/dailyNoteViewIndex";
 
 export interface UpAndDownNavigateOptions {
@@ -30,22 +30,7 @@ function getEditor(leaf: WorkspaceLeaf): Editor | null {
 }
 
 /**
- * Get the CodeMirror editor instance from a leaf
- */
-export function getEditorView(leaf: WorkspaceLeaf): EditorView | null {
-    if (!leaf) return null;
-
-    const view = leaf.view;
-    if (!(view instanceof MarkdownView)) return null;
-
-    // Access the CodeMirror editor instance
-    // @ts-ignore - Accessing private property
-    return view.editor.cm;
-}
-
-/**
  * Find the next or previous leaf in the daily notes view
- * @param app The Obsidian app instance
  * @param currentLeaf The current leaf
  * @param direction 'up' or 'down'
  * @returns The next or previous leaf, or null if not found
@@ -57,14 +42,13 @@ function findAdjacentLeaf(
 ): WorkspaceLeaf | null {
     if (!currentLeaf || !isDailyNoteLeaf(currentLeaf)) return null;
 
-    // Get all daily note leaves
-    const dailyNoteLeaves: WorkspaceLeaf[] = [];
-
-    app.workspace.iterateAllLeaves((leaf) => {
-        if (isDailyNoteLeaf(leaf)) {
-            dailyNoteLeaves.push(leaf);
-        }
-    });
+    // Embedded leaves live in popover rootSplits outside the workspace tree,
+    // so iterateAllLeaves can't see them; collect them from the popovers,
+    // scoped to the current view so side-by-side views don't interleave
+    const viewEl = currentLeaf.containerEl.closest(".daily-note-view");
+    const dailyNoteLeaves = DailyNoteEditor.activePopovers(app)
+        .flatMap((p) => p.leaves())
+        .filter((leaf) => viewEl?.contains(leaf.containerEl));
 
     // Sort leaves by their position in the DOM
     dailyNoteLeaves.sort((a, b) => {
@@ -133,12 +117,10 @@ function navigateToAdjacentLeaf(
     );
 
     // Focus the editor
-    setTimeout(() => {
+    activeWindow.setTimeout(() => {
         // Try different methods to ensure focus
         if (targetLeaf.view instanceof MarkdownView) {
-            // @ts-ignore - Accessing private property
-            if (targetLeaf.view.editMode && targetLeaf.view.editMode.editor) {
-                // @ts-ignore - Accessing private property
+            if (targetLeaf.view.editMode?.editor) {
                 targetLeaf.view.editMode.editor.focus();
             } else {
                 editor.focus();
@@ -153,7 +135,6 @@ function navigateToAdjacentLeaf(
  * Check if frontmatter is hidden in the current view
  */
 function isFrontmatterHidden(plugin: DailyNoteViewPlugin): boolean {
-    // @ts-ignore - Accessing settings property
     return plugin.settings?.hideFrontmatter === true;
 }
 

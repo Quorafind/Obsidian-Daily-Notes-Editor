@@ -12,19 +12,14 @@
     "keywords": [],
     "author": "Quorafind",
     "devDependencies": {
-        "@rollup/plugin-node-resolve": "^15.2.3",
-        "@rollup/plugin-replace": "^5.0.5",
-        "@rollup/plugin-terser": "^0.4.4",
         "@sveltejs/vite-plugin-svelte": "^3.1.0",
         "@tsconfig/svelte": "^5.0.4",
         "@types/node": "^20.12.7",
         "@typescript-eslint/eslint-plugin": "6.21.0",
         "@typescript-eslint/parser": "6.21.0",
-        "builtin-modules": "3.3.0",
-        "esbuild": "0.14.47",
         "eslint": "^8.57.0",
         "eslint-plugin-svelte": "^2.37.0",
-        "obsidian": "^1.8.7",
+        "obsidian": "1.14.4",
         "obsidian-daily-notes-interface": "^0.9.4",
         "svelte": "^4.2.15",
         "svelte-check": "3.7.1",
@@ -36,8 +31,16 @@
         "vite": "^5.2.10"
     },
     "dependencies": {
-        "@codemirror/state": "^6.5.2",
-        "@codemirror/view": "^6.36.3",
+        "@codemirror/state": "6.7.6",
+        "@codemirror/view": "6.43.13",
         "monkey-around": "^2.3.0"
+    },
+    "overrides": {
+        "obsidian": "$obsidian"
+    },
+    "pnpm": {
+        "overrides": {
+            "obsidian-daily-notes-interface>obsidian": "$obsidian"
+        }
     }
 }

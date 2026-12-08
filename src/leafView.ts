@@ -3,16 +3,10 @@
 // Please rememeber if you want to use this file, you should patch the obsidian.d.ts file
 // And also monkey around the Obsidian original method.
 import {
+    App,
     Component,
-    EphemeralState,
     HoverPopover,
-    MarkdownEditView,
-    OpenViewState,
-    parseLinktext,
     PopoverState,
-    requireApiVersion,
-    resolveSubpath,
-    TFile,
     View,
     Workspace,
     WorkspaceLeaf,
@@ -21,7 +15,6 @@ import {
 } from "obsidian";
 
 import type DailyNoteViewPlugin from "./dailyNoteViewIndex";
-import { genId } from "./utils/utils";
 
 
 export interface DailyNoteEditorParent {
@@ -63,35 +56,21 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
     onTarget: boolean;
     setActive: (event: MouseEvent) => void;
 
-    lockedOut: boolean;
     abortController? = this.addChild(new Component());
     detaching = false;
-    opening = false;
 
-    // @ts-ignore
-    rootSplit: WorkspaceSplit = new (WorkspaceSplit as ConstructableWorkspaceSplit)(window.app.workspace, "vertical");
-    isPinned = true;
+    rootSplit: WorkspaceSplit;
 
     titleEl: HTMLElement;
     containerEl: HTMLElement;
 
-    // It is currently not useful.
-    // leafInHoverEl: WorkspaceLeaf;
-
     oldPopover = this.parent?.DailyNoteEditor;
     document: Document;
 
-    id = genId(8);
-    bounce?: NodeJS.Timeout;
-    boundOnZoomOut: () => void;
+    id = crypto.randomUUID().slice(0, 8);
 
-    originalPath: string; // these are kept to avoid adopting targets w/a different link
-    originalLinkText: string;
-    static activePopover?: DailyNoteEditor;
-
-    static activeWindows() {
+    static activeWindows(app: App) {
         const windows: Window[] = [window];
-        // @ts-ignore
         const {floatingSplit} = app.workspace;
         if (floatingSplit) {
             for (const split of floatingSplit.children) {
@@ -102,34 +81,24 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
     }
 
     static containerForDocument(plugin: DailyNoteViewPlugin, doc: Document) {
-        if (doc !== document && plugin.app.workspace.floatingSplit)
+        const rootDoc = plugin.app.workspace.rootSplit.containerEl.ownerDocument;
+        if (doc !== rootDoc && plugin.app.workspace.floatingSplit)
             for (const container of plugin.app.workspace.floatingSplit.children) {
                 if (container.doc === doc) return container;
             }
         return plugin.app.workspace.rootSplit;
     }
 
-    static activePopovers() {
-        return this.activeWindows().flatMap(this.popoversForWindow);
+    static activePopovers(app: App) {
+        return this.activeWindows(app).flatMap((win) =>
+            DailyNoteEditor.popoversForWindow(win)
+        );
     }
 
     static popoversForWindow(win?: Window) {
         return (Array.prototype.slice.call(win?.document?.body.querySelectorAll(".dn-leaf-view") ?? []) as HTMLElement[])
             .map(el => popovers.get(el)!)
             .filter(he => he);
-    }
-
-    static forLeaf(leaf: WorkspaceLeaf | undefined) {
-        // leaf can be null such as when right clicking on an internal link
-        const el = leaf && document.body.matchParent.call(leaf.containerEl, ".dn-leaf-view"); // work around matchParent race condition
-        return el ? popovers.get(el) : undefined;
-    }
-
-    static iteratePopoverLeaves(ws: Workspace, cb: (leaf: WorkspaceLeaf) => boolean | void) {
-        for (const popover of this.activePopovers()) {
-            if (popover.rootSplit && ws.iterateLeaves(cb, popover.rootSplit)) return true;
-        }
-        return false;
     }
 
     hoverEl: HTMLElement;
@@ -153,7 +122,11 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
         this.waitTime = waitTime;
         this.state = PopoverState.Showing;
 
-        this.document = this.targetEl?.ownerDocument ?? window.activeDocument ?? window.document;
+        this.rootSplit = new (
+            WorkspaceSplit as unknown as ConstructableWorkspaceSplit
+        )(plugin.app.workspace, "vertical");
+
+        this.document = this.targetEl?.ownerDocument ?? activeDocument;
         this.hoverEl = this.document.defaultView!.createDiv({
             cls: "dn-editor dn-leaf-view",
             attr: {id: "dn-" + this.id},
@@ -161,7 +134,7 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
         const {hoverEl} = this;
 
         this.abortController!.load();
-        this.timer = window.setTimeout(this.show.bind(this), waitTime);
+        this.timer = window.setTimeout(() => this.show(), waitTime);
         this.setActive = this._setActive.bind(this);
         if (hoverEl) {
             hoverEl.addEventListener("mousedown", this.setActive);
@@ -171,19 +144,23 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
         this.hoverEl.addClass("dn-editor");
         this.containerEl = this.hoverEl.createDiv("dn-content");
         this.buildWindowControls();
-        this.setInitialDimensions();
 
     }
 
     _setActive(evt: MouseEvent) {
         evt.preventDefault();
         evt.stopPropagation();
-        this.plugin.app.workspace.setActiveLeaf(this.leaves()[0], {focus: true});
-    }
+        const targetLeaf = this.leaves()[0];
 
-    getDefaultMode() {
-        // return this.parent?.view?.getMode ? this.parent.view.getMode() : "source";
-        return "source";
+        // Force CodeMirror to recalculate its coordinate system
+        // This fixes pointer offset issues when the popup window is dragged
+        this.leaves().forEach(leaf => {
+            const cm = leaf?.view?.editMode?.editor?.cm;
+            if (cm?.requestMeasure) {
+                cm.requestMeasure();
+            }
+        });
+        this.plugin.app.workspace.setActiveLeaf(targetLeaf, {focus: true});
     }
 
     updateLeaves() {
@@ -192,7 +169,7 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
             this.transition();
         }
         let leafCount = 0;
-        this.plugin.app.workspace.iterateLeaves(leaf => {
+        this.plugin.app.workspace.iterateLeaves(() => {
             leafCount++;
         }, this.rootSplit);
 
@@ -208,12 +185,6 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
             leaves.push(leaf);
         }, this.rootSplit);
         return leaves;
-    }
-
-    setInitialDimensions() {
-
-        this.hoverEl.style.height = 'auto';
-        this.hoverEl.style.width = "100%";
     }
 
     transition() {
@@ -250,7 +221,8 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
     }
 
     attachLeaf(): WorkspaceLeaf {
-        this.rootSplit.getRoot = () => this.plugin.app.workspace[this.document === document ? "rootSplit" : "floatingSplit"]!;
+        const rootDoc = this.plugin.app.workspace.rootSplit.containerEl.ownerDocument;
+        this.rootSplit.getRoot = () => this.plugin.app.workspace[this.document === rootDoc ? "rootSplit" : "floatingSplit"]!;
         this.rootSplit.getContainer = () => DailyNoteEditor.containerForDocument(this.plugin, this.document);
 
         this.titleEl.insertAdjacentElement("afterend", this.rootSplit.containerEl);
@@ -262,13 +234,12 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
 
     onload(): void {
         super.onload();
-        this.registerEvent(this.plugin.app.workspace.on("layout-change", this.updateLeaves, this));
+        this.registerEvent(this.plugin.app.workspace.on("layout-change", () => this.updateLeaves()));
         this.registerEvent(this.plugin.app.workspace.on("layout-change", () => {
             // Ensure that top-level items in a popover are not tabbed
-            // @ts-ignore
-            this.rootSplit.children.forEach((item: any, index: any) => {
-                if (item instanceof WorkspaceTabs) {
-                    this.rootSplit.replaceChild(index, (item as any).children[0]);
+            this.rootSplit.children.forEach((item, index) => {
+                if (item instanceof WorkspaceTabs && item.children[0]) {
+                    this.rootSplit.replaceChild(index, item.children[0]);
                 }
             });
         }));
@@ -277,7 +248,7 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
     onShow() {
         // Once we've been open for closeDelay, use the closeDelay as a hiding timeout
         const closeDelay = 600;
-        setTimeout(() => (this.waitTime = closeDelay), closeDelay);
+        window.setTimeout(() => (this.waitTime = closeDelay), closeDelay);
 
         this.oldPopover?.hide();
         this.oldPopover = null;
@@ -311,21 +282,12 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
         this.onShowCallback = undefined; // only call it once
     }
 
-    detect(el: HTMLElement) {
-        // TODO: may not be needed? the mouseover/out handers handle most detection use cases
-        const {targetEl} = this;
-
-        if (targetEl) {
-            this.onTarget = el === targetEl || targetEl.contains(el);
-        }
-    }
-
     shouldShow() {
         return this.shouldShowSelf() || this.shouldShowChild();
     }
 
     shouldShowChild(): boolean {
-        return DailyNoteEditor.activePopovers().some(popover => {
+        return DailyNoteEditor.activePopovers(this.plugin.app).some(popover => {
             if (popover !== this && popover.targetEl && this.hoverEl.contains(popover.targetEl)) {
                 return popover.shouldShow();
             }
@@ -341,7 +303,7 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
             !!(
                 this.onTarget ||
                 (this.state == PopoverState.Shown) ||
-                this.document.querySelector(`body>.modal-container, body > #he${this.id} ~ .menu, body > #he${this.id} ~ .suggestion-container`)
+                this.document.querySelector("body>.modal-container")
             )
         );
     }
@@ -362,14 +324,6 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
             this.hide();
         }
         // native obsidian logic end
-
-        // if this is an image view, set the dimensions to the natural dimensions of the image
-        // an interactjs reflow will be triggered to constrain the image to the viewport if it's
-        // too large
-        if (this.hoverEl.dataset.imgHeight && this.hoverEl.dataset.imgWidth) {
-            this.hoverEl.style.height = parseFloat(this.hoverEl.dataset.imgHeight) + this.titleEl.offsetHeight + "px";
-            this.hoverEl.style.width = parseFloat(this.hoverEl.dataset.imgWidth) + "px";
-        }
     }
 
     onHide() {
@@ -400,11 +354,6 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
         // momentarily.
         this.hoverEl.hide();
 
-        // If a file load is in progress, we need to wait until it's finished before
-        // detaching leaves.  Because we set .detaching, The in-progress openFile()
-        // will call us again when it finishes.
-        if (this.opening) return;
-
         // Leave this code here to observe the state of the leaves
         const leaves = this.leaves();
         if (leaves.length) {
@@ -434,120 +383,5 @@ export class DailyNoteEditor extends nosuper(HoverPopover) {
 
         this.onHide();
         this.unload();
-    }
-
-    resolveLink(linkText: string, sourcePath: string): TFile | null {
-        const link = parseLinktext(linkText);
-        const tFile = link ? this.plugin.app.metadataCache.getFirstLinkpathDest(link.path, sourcePath) : null;
-        return tFile;
-    }
-
-    async openLink(linkText: string, sourcePath: string, eState?: EphemeralState, createInLeaf?: WorkspaceLeaf) {
-        let file = this.resolveLink(linkText, sourcePath);
-        const link = parseLinktext(linkText);
-        if (!file && createInLeaf) {
-            const folder = this.plugin.app.fileManager.getNewFileParent(sourcePath);
-            file = await this.plugin.app.fileManager.createNewMarkdownFile(folder, link.path);
-        }
-
-        if (!file) {
-            // this.displayCreateFileAction(linkText, sourcePath, eState);
-            return;
-        }
-        const {viewRegistry} = this.plugin.app;
-        const viewType = viewRegistry.typeByExtension[file.extension];
-        if (!viewType || !viewRegistry.viewByType[viewType]) {
-            // this.displayOpenFileAction(file);
-            return;
-        }
-
-        eState = Object.assign(this.buildEphemeralState(file, link), eState);
-        const parentMode = this.getDefaultMode();
-        const state = this.buildState(parentMode, eState);
-        const leaf = await this.openFile(file, state as OpenViewState, createInLeaf);
-        const leafViewType = leaf?.view?.getViewType();
-        // console.log(leaf);
-        if (leafViewType === "image") {
-            // TODO: temporary workaround to prevent image popover from disappearing immediately when using live preview
-            if (
-                this.parent?.hasOwnProperty("editorEl") &&
-                (this.parent as unknown as MarkdownEditView).editorEl!.hasClass("is-live-preview")
-            ) {
-                this.waitTime = 3000;
-            }
-            const img = leaf!.view.contentEl.querySelector("img")!;
-            this.hoverEl.dataset.imgHeight = String(img.naturalHeight);
-            this.hoverEl.dataset.imgWidth = String(img.naturalWidth);
-            this.hoverEl.dataset.imgRatio = String(img.naturalWidth / img.naturalHeight);
-        } else if (leafViewType === "pdf") {
-            this.hoverEl.style.height = "800px";
-            this.hoverEl.style.width = "600px";
-        }
-        if (state.state?.mode === "source") {
-            this.whenShown(() => {
-                // Not sure why this is needed, but without it we get issue #186
-                if (requireApiVersion("1.0")) (leaf?.view as any)?.editMode?.reinit?.();
-                leaf?.view?.setEphemeralState(state.eState);
-            });
-        }
-    }
-
-    whenShown(callback: () => any) {
-        // invoke callback once the popover is visible
-        if (this.detaching) return;
-        const existingCallback = this.onShowCallback;
-        this.onShowCallback = () => {
-            if (this.detaching) return;
-            callback();
-            if (typeof existingCallback === "function") existingCallback();
-        };
-        if (this.state === PopoverState.Shown) {
-            this.onShowCallback();
-            this.onShowCallback = undefined;
-        }
-    }
-
-    async openFile(file: TFile, openState?: OpenViewState, useLeaf?: WorkspaceLeaf) {
-        if (this.detaching) return;
-        const leaf = useLeaf ?? this.attachLeaf();
-        this.opening = true;
-
-        try {
-            await leaf.openFile(file, openState);
-        } catch (e) {
-            console.error(e);
-        } finally {
-            this.opening = false;
-            if (this.detaching) this.hide();
-        }
-        this.plugin.app.workspace.setActiveLeaf(leaf);
-
-        return leaf;
-    }
-
-    buildState(parentMode: string, eState?: EphemeralState) {
-        return {
-            active: false, // Don't let Obsidian force focus if we have autofocus off
-            state: {mode: "source"}, // Don't set any state for the view, because this leaf is stayed on another view.
-            eState: eState,
-        };
-    }
-
-    buildEphemeralState(
-        file: TFile,
-        link?: {
-            path: string;
-            subpath: string;
-        },
-    ) {
-        const cache = this.plugin.app.metadataCache.getFileCache(file);
-        const subpath = cache ? resolveSubpath(cache, link?.subpath || "") : undefined;
-        const eState: EphemeralState = {subpath: link?.subpath};
-        if (subpath) {
-            eState.line = subpath.start.line;
-            eState.startLoc = subpath.start;
-            eState.endLoc = subpath.end || undefined;
-        }
-        return eState;
     }
 }

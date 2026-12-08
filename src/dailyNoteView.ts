@@ -9,20 +9,21 @@ import {
     Modal,
     App,
     ButtonComponent,
+    HoverPopover,
+    HoverParent,
+    ViewStateResult,
+    moment,
 } from "obsidian";
 import { TimeRange, TimeField } from "./types/time";
 import DailyNoteEditorView from "./component/DailyNoteEditorView.svelte";
 export const DAILY_NOTE_VIEW_TYPE = "daily-note-editor-view";
+export const HOVER_LINK_SOURCE = "daily-notes-editor";
 
-export function isEmebeddedLeaf(leaf: WorkspaceLeaf) {
-    // Work around missing enhance.js API by checking match condition instead of looking up parent
-    return (leaf as any).containerEl.matches(".dn-leaf-view");
-}
-
-export class DailyNoteView extends ItemView {
+export class DailyNoteView extends ItemView implements HoverParent {
     view: DailyNoteEditorView;
     plugin: DailyNoteViewPlugin;
     scope: Scope;
+    hoverPopover: HoverPopover | null = null;
 
     selectedDaysRange: TimeRange = "all";
     selectionMode: "daily" | "folder" | "tag" = "daily";
@@ -118,7 +119,7 @@ export class DailyNoteView extends ItemView {
                     type: this.selectionMode,
                     target: this.target,
                 });
-                this.plugin.saveSettings();
+                void this.plugin.saveSettings();
             }
         }
     }
@@ -136,7 +137,7 @@ export class DailyNoteView extends ItemView {
         };
     }
 
-    async setState(state: unknown, result?: any): Promise<void> {
+    async setState(state: unknown, result: ViewStateResult): Promise<void> {
         await super.setState(state, result);
         // Handle our custom state properties if they exist
         if (state && typeof state === "object" && !this.view) {
@@ -170,10 +171,10 @@ export class DailyNoteView extends ItemView {
                 },
             });
 
-            this.app.workspace.onLayoutReady(this.view.tick.bind(this));
+            this.app.workspace.onLayoutReady(() => this.view.tick());
 
             this.registerInterval(
-                window.setInterval(async () => {
+                window.setInterval(() => {
                     this.view.check();
                 }, 1000 * 60 * 60)
             );
@@ -188,11 +189,11 @@ export class DailyNoteView extends ItemView {
     }
 
     openDailyNoteEditor() {
-        this.plugin.openDailyNoteEditor();
+        void this.plugin.openDailyNoteEditor();
     }
 
     async onOpen(): Promise<void> {
-        this.scope.register(["Mod"], "f", (e) => {
+        this.scope.register(["Mod"], "f", () => {
             // do-nothing
         });
 
@@ -290,18 +291,6 @@ export class DailyNoteView extends ItemView {
             menu.showAtMouseEvent(e);
         });
 
-        // Add "Save as Preset" button when in folder or tag mode
-        // this.addAction("bookmark", "Save as preset", (e) => {
-        //     // Only enable for folder and tag modes with a target
-        //     if (this.selectionMode !== "daily" && this.target) {
-        //         this.saveCurrentSelectionAsPreset();
-        //         // Show a small notification
-        //         new Notice("Preset saved");
-        //     }
-        // });
-
-        // Add action for selecting time field (for folder and tag modes)
-
         this.addAction("calendar-range", "Select date range", (e) => {
             const menu = new Menu();
             // Add range selection options
@@ -338,33 +327,16 @@ export class DailyNoteView extends ItemView {
                 });
             });
 
-            menu.showAtMouseEvent(e as MouseEvent);
+            menu.showAtMouseEvent(e);
         });
 
-        this.addAction("refresh", "Refresh", () => {
-            if (this.view) {
-                // Tell the Svelte component to check for daily notes
-                this.view.check();
+        this.addAction("refresh", "Refresh", () => this.refreshView());
 
-                // Update the view to get the latest files
-                this.view.tick();
-
-                // Force a refresh of the file list
-                this.view.$set({
-                    selectedRange: this.selectedDaysRange,
-                    customRange: this.customRange,
-                });
-            }
-        });
-
-        this.app.vault.on("create", this.onFileCreate);
-        this.app.vault.on("delete", this.onFileDelete);
+        this.registerEvent(this.app.vault.on("create", this.onFileCreate));
+        this.registerEvent(this.app.vault.on("delete", this.onFileDelete));
     }
 
-    onPaneMenu(
-        menu: Menu,
-        source: "more-options" | "tab-header" | string
-    ): void {
+    onPaneMenu(menu: Menu, source: string): void {
         if (source === "tab-header" || source === "more-options") {
             menu.addItem((item) => {
                 // @ts-ignore
@@ -378,29 +350,25 @@ export class DailyNoteView extends ItemView {
         }
     }
 
+    private refreshView(): void {
+        if (!this.view) return;
+
+        // Tell the Svelte component to check for daily notes,
+        // refresh its file list, and re-render
+        this.view.check();
+        this.view.tick();
+        this.view.$set({
+            selectedRange: this.selectedDaysRange,
+            customRange: this.customRange,
+        });
+    }
+
     /**
      * Refresh the view for a new day
      * This is called when the date changes (e.g., after midnight)
      */
     public refreshForNewDay(): void {
-        // If we're in daily note mode, we need to refresh the view
-        // to show the current day's note
-        if (this.selectionMode === "daily") {
-            // Reset the view properties to trigger a reload
-            if (this.view) {
-                // Tell the Svelte component to check for daily notes
-                this.view.check();
-
-                // Update the view to get the latest files
-                this.view.tick();
-
-                // Force a refresh of the file list
-                this.view.$set({
-                    selectedRange: this.selectedDaysRange,
-                    customRange: this.customRange,
-                });
-            }
-        }
+        if (this.selectionMode === "daily") this.refreshView();
     }
 }
 
@@ -424,10 +392,10 @@ class CustomRangeModal extends Modal {
 
         contentEl.createEl("h2", { text: "Select Custom Date Range" });
 
-        const startDateContainer = contentEl.createEl("div", {
+        const startDateContainer = contentEl.createDiv({
             cls: "custom-range-date-container",
         });
-        startDateContainer.createEl("span", { text: "Start Date: " });
+        startDateContainer.createSpan({ text: "Start Date: " });
         const startDatePicker = startDateContainer.createEl("input", {
             type: "date",
             value: this.formatDate(this.startDate),
@@ -436,10 +404,10 @@ class CustomRangeModal extends Modal {
             this.startDate = new Date((e.target as HTMLInputElement).value);
         });
 
-        const endDateContainer = contentEl.createEl("div", {
+        const endDateContainer = contentEl.createDiv({
             cls: "custom-range-date-container",
         });
-        endDateContainer.createEl("span", { text: "End Date: " });
+        endDateContainer.createSpan({ text: "End Date: " });
         const endDatePicker = endDateContainer.createEl("input", {
             type: "date",
             value: this.formatDate(this.endDate),
@@ -448,7 +416,7 @@ class CustomRangeModal extends Modal {
             this.endDate = new Date((e.target as HTMLInputElement).value);
         });
 
-        const buttonContainer = contentEl.createEl("div", {
+        const buttonContainer = contentEl.createDiv({
             cls: "custom-range-button-container",
         });
 
@@ -471,10 +439,7 @@ class CustomRangeModal extends Modal {
     }
 
     formatDate(date: Date): string {
-        const year = date.getFullYear();
-        const month = String(date.getMonth() + 1).padStart(2, "0");
-        const day = String(date.getDate()).padStart(2, "0");
-        return `${year}-${month}-${day}`;
+        return moment(date).format("YYYY-MM-DD");
     }
 
     onClose() {
@@ -517,12 +482,12 @@ class SelectTargetModal extends Modal {
         const targetSettingInfo = targetSetting.createDiv();
         targetSettingInfo.addClass("setting-item-info");
 
-        targetSettingInfo.createEl("div", {
+        targetSettingInfo.createDiv({
             text: this.mode === "folder" ? "Folder Path" : "Tag Name",
             cls: "setting-item-name",
         });
 
-        targetSettingInfo.createEl("div", {
+        targetSettingInfo.createDiv({
             text:
                 this.mode === "folder"
                     ? "Enter the path to the folder (e.g., 'folder/subfolder')"

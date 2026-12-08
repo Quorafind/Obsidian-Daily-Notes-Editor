@@ -1,8 +1,8 @@
 {
-	"id": "daily-notes-editor",
-	"name": "Daily Notes Editor",
+	"id": "daily-notes-editor-robert",
+	"name": "Daily Notes Editor (Fork)",
 	"version": "1.1.0",
-	"minAppVersion": "0.15.0",
+	"minAppVersion": "1.15.1",
 	"description": "Edit a bunch of daily notes in one page(inline), which works similar to Roam Research's default daily note view.",
 	"author": "Boninall",
 	"authorUrl": "https://github.com/Quorafind",

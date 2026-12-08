@@ -1,20 +1,17 @@
 import {
+    Constructor,
+    MarkdownView,
     Plugin,
-    OpenViewState,
-    TFile,
+    View,
     Workspace,
-    WorkspaceContainer,
-    WorkspaceItem,
     WorkspaceLeaf,
     moment,
-    requireApiVersion,
     TFolder,
 } from "obsidian";
 
 import { around } from "monkey-around";
-import { DailyNoteEditor, isDailyNoteLeaf } from "./leafView";
+import { isDailyNoteLeaf } from "./leafView";
 import "./style/index.css";
-import { addIconList } from "./utils/icon";
 import {
     DailyNoteSettings,
     DailyNoteSettingTab,
@@ -27,27 +24,27 @@ import {
     createDailyNote,
 } from "obsidian-daily-notes-interface";
 import { createUpDownNavigationExtension } from "./component/UpAndDownNavigate";
-// import { setActiveEditorExt } from "./component/SetActiveEditor";
-import { DAILY_NOTE_VIEW_TYPE, DailyNoteView } from "./dailyNoteView";
+import {
+    DAILY_NOTE_VIEW_TYPE,
+    HOVER_LINK_SOURCE,
+    DailyNoteView,
+} from "./dailyNoteView";
 
 export default class DailyNoteViewPlugin extends Plugin {
-    private view: DailyNoteView;
-    lastActiveFile: TFile;
     private lastCheckedDay: string;
 
-    settings: DailyNoteSettings;
+    declare settings: DailyNoteSettings;
 
     async onload() {
         this.addSettingTab(new DailyNoteSettingTab(this.app, this));
         await this.loadSettings();
         this.patchWorkspace();
         this.patchWorkspaceLeaf();
-        addIconList();
 
         this.lastCheckedDay = moment().format("YYYY-MM-DD");
 
         // Register the up and down navigation extension
-        this.settings.useArrowUpOrDownToNavigate &&
+        if (this.settings.useArrowUpOrDownToNavigate) {
             this.registerEditorExtension([
                 createUpDownNavigationExtension({
                     app: this.app,
@@ -55,69 +52,109 @@ export default class DailyNoteViewPlugin extends Plugin {
                 }),
                 // setActiveEditorExt({ app: this.app, plugin: this }),
             ]);
+        }
 
         this.registerView(
             DAILY_NOTE_VIEW_TYPE,
-            (leaf: WorkspaceLeaf) => (this.view = new DailyNoteView(leaf, this))
+            (leaf: WorkspaceLeaf) => new DailyNoteView(leaf, this)
         );
+
+        // Allow the daily note titles to trigger the core Page Preview plugin
+        // (and plugins like Hover Editor that hook into it)
+        this.registerHoverLinkSource(HOVER_LINK_SOURCE, {
+            display: "Daily Notes Editor",
+            defaultMod: false,
+        });
 
         this.addRibbonIcon(
             "calendar-range",
             "Open Daily Note Editor",
-            (evt: MouseEvent) => this.openDailyNoteEditor()
+            () => {
+                void this.openDailyNoteEditor();
+            }
         );
         this.addCommand({
             id: "open-daily-note-editor",
             name: "Open Daily Note Editor",
-            callback: () => this.openDailyNoteEditor(),
+            callback: () => {
+                void this.openDailyNoteEditor();
+            },
         });
 
         this.initCssRules();
 
-        // Create daily note and open the Daily Notes Editor on startup if enabled
-        if (this.settings.createAndOpenOnStartup) {
-            this.app.workspace.onLayoutReady(async () => {
-                // First ensure today's daily note exists
-                await this.ensureTodaysDailyNoteExists();
-                if (
-                    this.app.workspace.getLeavesOfType(DAILY_NOTE_VIEW_TYPE)
-                        .length > 0
-                )
-                    return;
-                // Then open the Daily Notes Editor
-                await this.openDailyNoteEditor();
-            });
-        }
+        // Mobile: keep tab groups that hold a Daily Notes view visible (see index.css)
+        this.registerEvent(
+            this.app.workspace.on("layout-change", () =>
+                this.syncDailyNoteTabsClass()
+            )
+        );
+
+        // Create daily note and/or open the Daily Notes Editor on startup if enabled
+        this.app.workspace.onLayoutReady(() => {
+            this.syncDailyNoteTabsClass();
+            void (async () => {
+                if (this.settings.autoCreateDailyNote) {
+                    await this.ensureTodaysDailyNoteExists();
+                }
+                if (this.settings.createAndOpenOnStartup) {
+                    if (
+                        this.app.workspace.getLeavesOfType(DAILY_NOTE_VIEW_TYPE)
+                            .length > 0
+                    )
+                        return;
+                    await this.openDailyNoteEditor();
+                }
+            })();
+        });
 
         // Also check periodically (every 15 minutes) for day changes
         this.registerInterval(
-            window.setInterval(this.checkDayChange.bind(this), 1000 * 60 * 15)
+            window.setInterval(() => {
+                void this.checkDayChange();
+            }, 1000 * 60 * 15)
         );
 
-        this.app.workspace.on("file-menu", (menu, file, source, leaf) => {
-            if (file instanceof TFolder) {
-                menu.addItem((item) => {
-                    item.setIcon("calendar-range");
-                    item.setTitle("Open daily notes for this folder");
-                    item.onClick(() => {
-                        this.openFolderView(file.path);
+        this.registerEvent(
+            this.app.workspace.on("file-menu", (menu, file) => {
+                if (file instanceof TFolder) {
+                    menu.addItem((item) => {
+                        item.setIcon("calendar-range");
+                        item.setTitle("Open daily notes for this folder");
+                        item.onClick(() => {
+                            void this.openFolderView(file.path);
+                        });
                     });
-                });
-            }
-        });
+                }
+            })
+        );
+    }
+
+    // Recompute from scratch so closed or moved views never leave a stale class
+    // ponytail: activeDocument only; fine because the CSS targets phones, which have no popout windows
+    syncDailyNoteTabsClass() {
+        activeDocument
+            .querySelectorAll(".dn-has-daily-note-view")
+            .forEach((el) => el.removeClass("dn-has-daily-note-view"));
+        for (const leaf of this.app.workspace.getLeavesOfType(
+            DAILY_NOTE_VIEW_TYPE
+        )) {
+            leaf.containerEl
+                .closest(".workspace-tabs")
+                ?.addClass("dn-has-daily-note-view");
+        }
     }
 
     onunload() {
-        this.app.workspace.detachLeavesOfType(DAILY_NOTE_VIEW_TYPE);
-        document.body.toggleClass("daily-notes-hide-frontmatter", false);
-        document.body.toggleClass("daily-notes-hide-backlinks", false);
+        activeDocument.body.toggleClass("daily-notes-hide-frontmatter", false);
+        activeDocument.body.toggleClass("daily-notes-hide-backlinks", false);
     }
 
     async openDailyNoteEditor() {
         const workspace = this.app.workspace;
         const leaf = workspace.getLeaf(true);
         await leaf.setViewState({ type: DAILY_NOTE_VIEW_TYPE });
-        workspace.revealLeaf(leaf);
+        await workspace.revealLeaf(leaf);
     }
 
     async openFolderView(folderPath: string, timeField: TimeField = "mtime") {
@@ -130,20 +167,7 @@ export default class DailyNoteViewPlugin extends Plugin {
         view.setSelectionMode("folder", folderPath);
         view.setTimeField(timeField);
 
-        workspace.revealLeaf(leaf);
-    }
-
-    async openTagView(tagName: string, timeField: TimeField = "mtime") {
-        const workspace = this.app.workspace;
-        const leaf = workspace.getLeaf(true);
-        await leaf.setViewState({ type: DAILY_NOTE_VIEW_TYPE });
-
-        // Get the view and set the selection mode to tag
-        const view = leaf.view as DailyNoteView;
-        view.setSelectionMode("tag", tagName);
-        view.setTimeField(timeField);
-
-        workspace.revealLeaf(leaf);
+        await workspace.revealLeaf(leaf);
     }
 
     async ensureTodaysDailyNoteExists() {
@@ -161,27 +185,32 @@ export default class DailyNoteViewPlugin extends Plugin {
     }
 
     initCssRules() {
-        document.body.toggleClass(
+        activeDocument.body.toggleClass(
             "daily-notes-hide-frontmatter",
             this.settings.hideFrontmatter
         );
-        document.body.toggleClass(
+        activeDocument.body.toggleClass(
             "daily-notes-hide-backlinks",
             this.settings.hideBacklinks
         );
     }
 
     patchWorkspace() {
-        let layoutChanging = false;
         const uninstaller = around(Workspace.prototype, {
-            getActiveViewOfType: (next: any) =>
-                function (t: any) {
+            getActiveViewOfType: (
+                next: <T extends View>(type: Constructor<T>) => T | null
+            ) =>
+                function <T extends View>(
+                    this: Workspace,
+                    t: Constructor<T> & { VIEW_TYPE?: string }
+                ): T | null {
                     const result = next.call(this, t);
                     if (!result) {
                         if (t?.VIEW_TYPE === "markdown") {
                             const activeLeaf = this.activeLeaf;
                             if (activeLeaf?.view instanceof DailyNoteView) {
-                                return activeLeaf.view.editMode;
+                                return (activeLeaf.view.editMode ??
+                                    null) as T | null;
                             } else {
                                 return result;
                             }
@@ -189,67 +218,34 @@ export default class DailyNoteViewPlugin extends Plugin {
                     }
                     return result;
                 },
-            changeLayout(old) {
-                return async function (workspace: unknown) {
-                    layoutChanging = true;
-                    try {
-                        // Don't consider hover popovers part of the workspace while it's changing
-                        await old.call(this, workspace);
-                    } finally {
-                        layoutChanging = false;
-                    }
-                };
-            },
-            iterateLeaves(old) {
-                type leafIterator = (item: WorkspaceLeaf) => boolean | void;
-                return function (arg1, arg2) {
-                    // Fast exit if desired leaf found
-                    if (old.call(this, arg1, arg2)) return true;
+            setActiveLeaf(next) {
+                return function (
+                    this: Workspace,
+                    e: WorkspaceLeaf,
+                    ...args:
+                        | [params?: { focus?: boolean }]
+                        | [pushHistory: boolean, focus: boolean]
+                ) {
+                    const callNext = next as (
+                        this: Workspace,
+                        leaf: WorkspaceLeaf,
+                        ...rest: typeof args
+                    ) => void;
+                    if (e.parentLeaf) {
+                        e.parentLeaf.activeTime = Date.now();
 
-                    // Handle old/new API parameter swap
-                    const cb: leafIterator = (
-                        typeof arg1 === "function" ? arg1 : arg2
-                    ) as leafIterator;
-                    const parent: WorkspaceItem = (
-                        typeof arg1 === "function" ? arg2 : arg1
-                    ) as WorkspaceItem;
-
-                    if (!parent) return false; // <- during app startup, rootSplit can be null
-                    if (layoutChanging) return false; // Don't let HEs close during workspace change
-
-                    // 0.14.x doesn't have WorkspaceContainer; this can just be an instanceof check once 15.x is mandatory:
-                    if (!requireApiVersion("0.15.0")) {
-                        if (
-                            parent === this.app.workspace.rootSplit ||
-                            (WorkspaceContainer &&
-                                parent instanceof WorkspaceContainer)
-                        ) {
-                            for (const popover of DailyNoteEditor.popoversForWindow(
-                                (parent as WorkspaceContainer).win
-                            )) {
-                                // Use old API here for compat w/0.14.x
-                                if (old.call(this, cb, popover.rootSplit))
-                                    return true;
-                            }
-                        }
-                    }
-                    return false;
-                };
-            },
-            setActiveLeaf: (next: any) =>
-                function (e: WorkspaceLeaf, t?: any) {
-                    if ((e as any).parentLeaf) {
-                        (e as any).parentLeaf.activeTime = 1700000000000;
-
-                        next.call(this, (e as any).parentLeaf, t);
-                        if ((e.view as any).editMode) {
+                        callNext.call(this, e.parentLeaf, ...args);
+                        if (e.view instanceof MarkdownView && e.view.editMode) {
+                            // No-op on 1.14+ (setter ignores MarkdownView; the getter
+                            // falls back to getActiveViewOfType); kept for older versions
                             this.activeEditor = e.view;
-                            (e as any).parentLeaf.view.editMode = e.view;
+                            e.parentLeaf.view.editMode = e.view;
                         }
                         return;
                     }
-                    return next.call(this, e, t);
-                },
+                    return callNext.call(this, e, ...args);
+                };
+            },
         });
         this.register(uninstaller);
     }
@@ -273,55 +269,17 @@ export default class DailyNoteViewPlugin extends Plugin {
                             this.setPinned(true);
                     };
                 },
-                openFile(old) {
-                    return function (file: TFile, openState?: OpenViewState) {
-                        if (isDailyNoteLeaf(this)) {
-                            setTimeout(
-                                around(Workspace.prototype, {
-                                    recordMostRecentOpenedFile(old) {
-                                        return function (_file: TFile) {
-                                            // Don't update the quick switcher's recent list
-                                            if (_file !== file) {
-                                                return old.call(this, _file);
-                                            }
-                                        };
-                                    },
-                                }),
-                                1
-                            );
-                            const recentFiles =
-                                this.app.plugins.plugins[
-                                    "recent-files-obsidian"
-                                ];
-                            if (recentFiles)
-                                setTimeout(
-                                    around(recentFiles, {
-                                        shouldAddFile(old) {
-                                            return function (_file: TFile) {
-                                                // Don't update the Recent Files plugin
-                                                return (
-                                                    _file !== file &&
-                                                    old.call(this, _file)
-                                                );
-                                            };
-                                        },
-                                    }),
-                                    1
-                                );
-                        }
-                        return old.call(this, file, openState);
-                    };
-                },
             })
         );
     }
 
     public async loadSettings() {
-        this.settings = Object.assign(
-            {},
-            DEFAULT_SETTINGS,
-            await this.loadData()
-        );
+        const data = await this.loadData();
+        this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+        // Migrate: createAndOpenOnStartup used to also auto-create the daily note
+        if (data?.autoCreateDailyNote === undefined && data?.createAndOpenOnStartup) {
+            this.settings.autoCreateDailyNote = true;
+        }
     }
 
     async saveSettings() {
@@ -333,9 +291,10 @@ export default class DailyNoteViewPlugin extends Plugin {
 
         if (currentDay !== this.lastCheckedDay) {
             this.lastCheckedDay = currentDay;
-            console.log("Day changed, updating daily notes view");
 
-            await this.ensureTodaysDailyNoteExists();
+            if (this.settings.autoCreateDailyNote) {
+                await this.ensureTodaysDailyNoteExists();
+            }
 
             const dailyNoteLeaves =
                 this.app.workspace.getLeavesOfType(DAILY_NOTE_VIEW_TYPE);
